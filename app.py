@@ -1,79 +1,110 @@
-import json
+import os
 import streamlit as st
-import ollama
+from google import genai
+from google.genai import types
 
-st.set_page_config(page_title="AI Chat Application", page_icon="🤖", layout="wide")
+# Page settings
+st.set_page_config(
+    page_title="AI Chat Application",
+    page_icon="🤖",
+    layout="centered"
+)
+
 st.title("🤖 AI Chat Application")
-st.caption("A local AI chatbot powered by Ollama — no paid API key required.")
+st.caption("Powered by Google Gemini")
 
-with st.sidebar:
-    st.header("⚙️ Chat Settings")
-    model = st.text_input("Ollama model", value="llama3.2")
-    system_prompt = st.text_area(
-        "Custom instructions",
-        value="You are a helpful AI assistant. Give clear, accurate and simple answers.",
-        height=130,
-    )
-    temperature = st.slider("Creativity (temperature)", 0.0, 1.5, 0.7, 0.1)
-    max_tokens = st.slider("Maximum response tokens", 100, 2048, 500, 100)
-    json_mode = st.checkbox("Request JSON response")
-    if st.button("Clear chat history", use_container_width=True):
-        st.session_state.messages = []
-        st.rerun()
+# Read API key securely
+try:
+    api_key = st.secrets["GEMINI_API_KEY"]
+except Exception:
+    api_key = os.getenv("GEMINI_API_KEY")
 
+if not api_key:
+    st.error("Gemini API key is not configured.")
+    st.info("Please configure GEMINI_API_KEY in Streamlit Secrets.")
+    st.stop()
+
+# Gemini client
+client = genai.Client(api_key=api_key)
+
+# Sidebar settings
+st.sidebar.title("Settings")
+
+system_prompt = st.sidebar.text_area(
+    "System Instructions",
+    value="You are a helpful AI assistant. Give clear and friendly answers."
+)
+
+temperature = st.sidebar.slider(
+    "Creativity",
+    min_value=0.0,
+    max_value=1.0,
+    value=0.7,
+    step=0.1
+)
+
+max_tokens = st.sidebar.slider(
+    "Maximum response length",
+    min_value=256,
+    max_value=4096,
+    value=1024,
+    step=256
+)
+
+if st.sidebar.button("Clear Chat"):
+    st.session_state.messages = []
+    st.rerun()
+
+# Chat history
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+# Display previous messages
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-prompt = st.chat_input("Type your message...")
-if prompt:
-    st.session_state.messages.append({"role": "user", "content": prompt})
+# User input
+if prompt := st.chat_input("Type your message here..."):
+
+    st.session_state.messages.append({
+        "role": "user",
+        "content": prompt
+    })
+
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    messages = [{"role": "system", "content": system_prompt}]
-    messages.extend(st.session_state.messages)
-
-    if json_mode:
-        messages[0]["content"] += " Return a valid JSON object only."
-
     with st.chat_message("assistant"):
-        with st.spinner("The AI is thinking..."):
+        with st.spinner("Thinking..."):
+
             try:
-                response = ollama.chat(
-                    model=model.strip(),
-                    messages=messages,
-                    options={
-                        "temperature": temperature,
-                        "num_predict": max_tokens,
-                    },
-                    format="json" if json_mode else "",
+                conversation = []
+
+                for message in st.session_state.messages:
+                    role = "user" if message["role"] == "user" else "model"
+                    conversation.append({
+                        "role": role,
+                        "parts": [{"text": message["content"]}]
+                    })
+
+                response = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=conversation,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=temperature,
+                        max_output_tokens=max_tokens
+                    )
                 )
-                answer = response["message"]["content"]
+
+                answer = response.text or "No response received."
                 st.markdown(answer)
 
-                st.session_state.messages.append(
-                    {"role": "assistant", "content": answer}
-                )
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": answer
+                })
 
-                # Ollama reports token counts for many models; availability varies.
-                prompt_tokens = response.get("prompt_eval_count")
-                output_tokens = response.get("eval_count")
-                if prompt_tokens is not None or output_tokens is not None:
-                    st.caption(
-                        f"Input tokens: {prompt_tokens or 0} | "
-                        f"Output tokens: {output_tokens or 0} | "
-                        f"Total: {(prompt_tokens or 0) + (output_tokens or 0)}"
-                    )
-                else:
-                    st.caption("Token usage is not reported by this Ollama response.")
-            except Exception as exc:
-                st.error(
-                    "Could not connect to the local AI model. Make sure Ollama is "
-                    "running and that you have downloaded the selected model."
-                )
-                st.code(str(exc))
-                st.info("In a terminal, run: ollama pull llama3.2")
+            except Exception as e:
+                st.error(f"Error: {e}")
